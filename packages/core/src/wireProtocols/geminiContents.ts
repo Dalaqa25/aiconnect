@@ -3,7 +3,7 @@
 // as plain data events of the same response shape; the last one carries the tool calls, the
 // finish reason and the token counts. Gemini may leave tool call ids out: calls then get one in
 // order, and each result answers the first open call of its name. Several function responses of one content that
-// answer the same call are one result. A function response carries its images in its `parts`, and one with an
+// carry the same call id are one result. A function response carries its images in its `parts`, and one with an
 // `error` reads as a failed tool's result. A failure once the stream began is one more data event holding the error
 // in Google's shape.
 // HONOURED lists the top level fields the reader takes into the request, and IGNORED the fields it leaves out: those
@@ -211,11 +211,6 @@ function functionResult(response: FunctionResponse): string | ToolResultPart[] {
   return media.length ? toolResultContent([{ type: 'text', text }, ...media]) : text;
 }
 
-// Whether a response answers the call of this id and name: by its id, or by the name when Gemini left the id out.
-function answers(response: FunctionResponse, id: string, name: string): boolean {
-  return response.id ? id === response.id : name === response.name;
-}
-
 // Several pieces of one result, read as one, each piece on a line of its own as a result's text blocks are
 // (toolResults.ts), or as parts once a piece holds an image.
 function joinedResult(first: ToolMessage['content'], next: ToolMessage['content']): ToolMessage['content'] {
@@ -228,12 +223,13 @@ function joinedResult(first: ToolMessage['content'], next: ToolMessage['content'
 }
 
 // Takes a response into the conversation: the result of the first open call it answers, or else one more piece of a
-// result this same content already gave. The AI SDK's google() models send each text part of a tool's result as a
-// function response of its own for a Gemini 2 model, all answering one call, and Gemini reads them as one result.
-// A response that answers no open call and no result of its content is refused.
+// result this same content gave for the same call id. The AI SDK's google() models send each text part of a tool's
+// result as a function response of its own for a Gemini 2 model, all with the call's id. A piece without an id joins
+// nothing: with two parallel calls of one name, joining by name gave the first call one piece and the second call
+// the rest. A response that answers no open call and no result of its content is refused.
 function takeResponse(reading: Reading, results: ToolMessage[], response: FunctionResponse): void {
   const content = functionResult(response);
-  const index = reading.open.findIndex((call) => answers(response, call.id, call.name));
+  const index = reading.open.findIndex((call) => (response.id ? call.id === response.id : call.name === response.name));
   if (index >= 0) {
     const [call] = reading.open.splice(index, 1);
     const result: ToolMessage = { role: 'tool', toolCallId: call.id, name: call.name, content };
@@ -241,7 +237,7 @@ function takeResponse(reading: Reading, results: ToolMessage[], response: Functi
     reading.messages.push(result);
     return;
   }
-  const earlier = results.findLast((result) => answers(response, result.toolCallId, result.name));
+  const earlier = response.id ? results.findLast((result) => result.toolCallId === response.id) : undefined;
   if (!earlier) {
     throw new WalletRequestError(`A function response answers ${response.name}, which no open call made`, 400);
   }
